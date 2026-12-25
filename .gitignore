@@ -1,0 +1,10 @@
+.venv*/
+offline-desktop/runtime/
+offline-desktop/local-data/
+offline-desktop/__pycache__/
+runtime/
+models/
+vendor/
+dist/
+__pycache__/
+*.pyc
