@@ -130,3 +130,7 @@ setup/run steps above, not a system installer. The Mac portable smoke ran
 actual inference and Open WebUI with sandbox denial (not a physical air gap).
 The other packages are source-verified only; don't assume equivalent runtime
 or training support.
+
+### Dependency updates
+
+Dependabot checks the independent Open WebUI and Apple Silicon trainer manifests weekly. Online setup reads those same manifests; it still stores a platform-specific freeze locally, and offline execution never installs updates. The older Mac freeze is evidence, not an installer for other platforms. Review updates and re-test offline before packaging a new release.

@@ -11,6 +11,12 @@ import portable
 
 
 class TestPortable(unittest.TestCase):
+    def test_installers_use_versioned_dependency_manifests(self):
+        self.assertEqual(portable.OPENWEBUI_REQUIREMENTS.read_text().split("open-webui==", 1)[1].strip(), portable.OPENWEBUI)
+        trainer = (portable.ROOT / "dependencies/trainer/requirements.txt").read_text()
+        self.assertIn("mlx-lm==", trainer)
+        self.assertIn("transformers==", trainer)
+
     def test_basic_needs_one_weight_only(self):
         self.assertEqual(len(portable.PACK["basic"]), 1)
         self.assertEqual(len(portable.PACK["mac-calculator"]), 2)

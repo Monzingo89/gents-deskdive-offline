@@ -37,7 +37,7 @@ def main():
         if not a.online_setup:
             raise SystemExit("Model preparation is online only; pass --online-setup.")
         subprocess.run(["uv","venv","--python","3.12",str(ROOT/".venv-trainer")],check=True)
-        subprocess.run(["uv","pip","install","--python",str(PY),"mlx-lm==0.32.2","huggingface-hub"],check=True)
+        subprocess.run(["uv","pip","install","--python",str(PY),"-r",str(ROOT/"dependencies/trainer/requirements.txt")],check=True)
         MODEL.mkdir(parents=True,exist_ok=True)
         subprocess.run([str(PY),"-c","from huggingface_hub import snapshot_download;import sys,json; p=json.load(open(sys.argv[1])); snapshot_download(repo_id=p['repo'],revision=p['revision'],allow_patterns=[f['file'] for f in p['files']],local_dir=sys.argv[2],token=False)",str(ROOT/"training-pack.json"),str(MODEL)],check=True)
         verify()

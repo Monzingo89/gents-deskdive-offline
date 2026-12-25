@@ -19,7 +19,8 @@ LAB = ROOT / "offline-desktop"
 RUNTIME = ROOT / "runtime"
 PACK = json.loads((ROOT / "model-pack.json").read_text())
 DESKDIVE_REV = "d05fa9a9a4c071d33da37b86f848d7123b40ce1e"
-OPENWEBUI = "0.14.3"
+OPENWEBUI_REQUIREMENTS = ROOT / "dependencies/openwebui/requirements.txt"
+OPENWEBUI = next(line.split("==", 1)[1].strip() for line in OPENWEBUI_REQUIREMENTS.read_text().splitlines() if line.startswith("open-webui=="))
 HTTP = build_opener(ProxyHandler({}))
 
 
@@ -86,7 +87,7 @@ def prepare(args):
         python = venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         # The Mac tested freeze is documented; other platforms resolve their wheels online.
         subprocess.run([uv, "pip", "install", "--python", str(python),
-                        f"open-webui=={OPENWEBUI}"], check=True)
+                        "-r", str(OPENWEBUI_REQUIREMENTS)], check=True)
         entry = python.parent / ("open-webui.exe" if os.name == "nt" else "open-webui")
     result = subprocess.check_output([str(python), "-c",
         "import importlib.metadata;print(importlib.metadata.version('open-webui'))"], text=True)

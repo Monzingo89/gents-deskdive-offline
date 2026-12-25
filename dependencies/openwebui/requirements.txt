@@ -1,0 +1,2 @@
+# Portable online setup resolves platform wheels and freezes locally.
+open-webui==0.14.3
