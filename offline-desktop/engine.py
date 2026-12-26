@@ -61,8 +61,9 @@ def arithmetic(prompt):
     m=re.search(r"(?:calculate\s+|what is\s+|calculator\s+(?:and\s+)?(?:calculate\s+)?)?([0-9]+(?:\.[0-9]+)?(?:\s*[+*/-]\s*[0-9]+(?:\.[0-9]+)?){1,4})\s*$",text)
     if not m:return None
     expr=re.sub(r"\s","",m[1])
-    tree=ast.parse(expr,mode="eval")
     if len(expr)>32:return None
+    try:tree=ast.parse(expr,mode="eval")
+    except (SyntaxError,ValueError):return None
     def calc(n):
         if isinstance(n,ast.Expression):return calc(n.body)
         if isinstance(n,ast.Constant) and type(n.value) in (int,float):return Decimal(str(n.value))
@@ -227,6 +228,7 @@ class Handler(BaseHTTPRequestHandler):
             size=int(self.headers.get("Content-Length","0"))
             if not 0<size<=262144:raise ValueError()
             body=json.loads(self.rfile.read(size))
+            if not isinstance(body,dict):raise ValueError()
         except (ValueError,TypeError):return self.send_json(400,{"error":"invalid JSON"})
         if self.path=="/api/arm":
             if not CALCULATOR:return self.send_json(403,{"error":"native control disabled"})
