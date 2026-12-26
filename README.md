@@ -134,3 +134,14 @@ or training support.
 ### Dependency updates
 
 Dependabot checks the independent Open WebUI and Apple Silicon trainer manifests weekly. Online setup reads those same manifests; it still stores a platform-specific freeze locally, and offline execution never installs updates. The older Mac freeze is evidence, not an installer for other platforms. Review updates and re-test offline before packaging a new release.
+
+### Security status and local checks
+
+Run `python -m unittest -v tests` for the dependency-free safety checks.
+These checks do not certify the full installed model, Open WebUI, native
+Calculator or trainer runtime. See the [December 26 dependency audit](docs/dependency-audit-2026-12-26.md):
+the historical Mac environment has unresolved critical/high **transitive**
+advisories despite the direct dependency alert list being empty. Keep the
+current runtime isolated and avoid untrusted files or data. A new release
+requires a separately resolved and audited runtime, followed by actual
+offline inference and platform-specific tests.

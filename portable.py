@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from urllib.request import Request, build_opener, ProxyHandler
+from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from urllib.error import URLError
 
 ROOT = Path(__file__).resolve().parent
@@ -22,6 +22,16 @@ DESKDIVE_REV = "d05fa9a9a4c071d33da37b86f848d7123b40ce1e"
 OPENWEBUI_REQUIREMENTS = ROOT / "dependencies/openwebui/requirements.txt"
 OPENWEBUI = next(line.split("==", 1)[1].strip() for line in OPENWEBUI_REQUIREMENTS.read_text().splitlines() if line.startswith("open-webui=="))
 HTTP = build_opener(ProxyHandler({}))
+
+
+class NoRedirect(HTTPRedirectHandler):
+    """Local services must never send a client to a different destination."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+LOCAL_HTTP = build_opener(ProxyHandler({}), NoRedirect())
 
 
 def digest(path):
@@ -36,8 +46,14 @@ def find_exe(name):
     return str(Path(value).resolve())
 
 
+def model_items(profile):
+    if profile not in ("basic", "mac-calculator"):
+        raise SystemExit(f"Unsupported model profile: {profile!r}")
+    return PACK["basic"] + (PACK["mac-calculator"] if profile == "mac-calculator" else [])
+
+
 def verify_models(directory, profile):
-    items = PACK["basic"] + (PACK["mac-calculator"] if profile == "mac-calculator" else [])
+    items = model_items(profile)
     for item in items:
         path = directory / item["file"]
         if not path.is_file() or digest(path) != item["sha256"]:
@@ -46,8 +62,9 @@ def verify_models(directory, profile):
 
 
 def fetch_models(directory, profile):
+    items = model_items(profile)
     directory.mkdir(parents=True, exist_ok=True)
-    for item in PACK["basic"] + (PACK["mac-calculator"] if profile == "mac-calculator" else []):
+    for item in items:
         target = directory / item["file"]
         if target.exists():
             if digest(target) != item["sha256"]:
@@ -65,11 +82,17 @@ def fetch_models(directory, profile):
         temporary.replace(target)
 
 
+def require_profile_platform(profile):
+    if profile == "mac-calculator" and (
+        platform.system() != "Darwin" or platform.machine() != "arm64"
+    ):
+        raise SystemExit("The calibrated Calculator adapter is Apple Silicon macOS-only.")
+
+
 def prepare(args):
     if not args.online_setup:
         raise SystemExit("Setup requires --online-setup; it may download large public assets.")
-    if args.profile == "mac-calculator" and platform.system() != "Darwin":
-        raise SystemExit("The calibrated Calculator adapter is macOS-only.")
+    require_profile_platform(args.profile)
     model_dir = Path(args.model_dir).expanduser().resolve()
     if args.reuse_models:
         verify_models(model_dir, args.profile)
@@ -158,15 +181,93 @@ def clean_env(session):
     return env
 
 
+class LocalServices:
+    """Own only the processes launched for this session; fail closed on exit."""
+
+    def __init__(self, session, prefix, env):
+        self.session = session
+        self.prefix = prefix
+        self.env = env
+        self.children = []
+
+    def start(self, name, cmd, extra=None):
+        with (self.session / f"{name}.log").open("wb") as log:
+            child = subprocess.Popen(
+                self.prefix + cmd,
+                env={**self.env, **(extra or {})},
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                cwd=self.session,
+            )
+        self.children.append((name, child))
+
+    def ensure_alive(self):
+        for name, child in self.children:
+            status = child.poll()
+            if status is not None:
+                raise RuntimeError(f"Local service {name} exited ({status}); see private logs")
+
+    def ready(self, port):
+        for _ in range(120):
+            self.ensure_alive()
+            try:
+                with LOCAL_HTTP.open(f"http://127.0.0.1:{port}/health", timeout=1) as response:
+                    if response.status == 200:
+                        return
+            except (URLError, TimeoutError, ConnectionError):
+                pass
+            time.sleep(1)
+        raise RuntimeError(f"Local port {port} not ready")
+
+    def stop(self):
+        for _, child in reversed(self.children):
+            if child.poll() is None:
+                try:
+                    child.terminate()
+                except ProcessLookupError:
+                    pass
+        for _, child in self.children:
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+
+
+def load_setup():
+    try:
+        settings = json.loads((RUNTIME / "setup.json").read_text())
+        if not isinstance(settings, dict):
+            raise ValueError("object expected")
+        model_items(settings["profile"])
+        require_profile_platform(settings["profile"])
+        for key in ("model_dir", "llama", "openwebui", "python"):
+            if not isinstance(settings[key], str) or not Path(settings[key]).is_absolute():
+                raise ValueError(f"invalid {key} path")
+        if not Path(settings["model_dir"]).is_dir():
+            raise ValueError("missing model directory")
+        for key in ("llama", "openwebui", "python"):
+            if not Path(settings[key]).is_file():
+                raise ValueError(f"missing local {key} executable")
+        if settings["profile"] == "mac-calculator":
+            if (not isinstance(settings.get("deskdive"), str)
+                or not Path(settings["deskdive"]).is_absolute()
+                or not Path(settings["deskdive"]).is_file()):
+                raise ValueError("missing local DeskDive executable")
+    except (ValueError, TypeError, KeyError, OSError) as e:
+        raise SystemExit("Invalid or missing local setup. Run online setup explicitly; no downloads performed.") from e
+    return settings
+
+
 def offline(args):
     prefix = guard(args)
-    settings = json.loads((RUNTIME / "setup.json").read_text())
+    settings = load_setup()
     profile = settings["profile"]
     models = Path(settings["model_dir"])
     verify_models(models, profile)
     if args.mac_sandbox_test and args.calculator:
         raise SystemExit("Synthetic Mac smoke cannot enable desktop actions.")
-    if args.calculator and (platform.system() != "Darwin" or profile != "mac-calculator"):
+    if args.calculator and (platform.system() != "Darwin" or platform.machine() != "arm64" or profile != "mac-calculator"):
         raise SystemExit("Calculator native adapter is disabled for this platform/profile.")
     session = Path(tempfile.mkdtemp(prefix="session-", dir=RUNTIME))
     (session / "home").mkdir()
@@ -181,39 +282,22 @@ def offline(args):
         with socket.socket() as s:
             try: s.bind(("127.0.0.1", port))
             except OSError: raise SystemExit(f"Port {port} busy; refusing unknown listener")
-    children = []
-    def start(name, cmd, extra=None):
-        log = (session / f"{name}.log").open("wb")
-        try:
-            child = subprocess.Popen(prefix + cmd, env={**env, **(extra or {})},
-                                     stdout=log, stderr=subprocess.STDOUT, cwd=session)
-        finally: log.close()
-        children.append(child)
-    def ready(port):
-        for _ in range(120):
-            if any(c.poll() is not None for c in children):
-                raise RuntimeError("A local service exited; see private logs")
-            try:
-                with HTTP.open(f"http://127.0.0.1:{port}/health", timeout=1) as response:
-                    if response.status == 200: return
-            except (URLError, TimeoutError, ConnectionError): pass
-            time.sleep(1)
-        raise RuntimeError(f"Local port {port} not ready")
+    services = LocalServices(session, prefix, env)
     def llama(size, port, vision=False):
         cmd = [settings["llama"], "-m", str(models / f"Qwen3VL-{size}B-Instruct-Q4_K_M.gguf"),
                "--alias", f"qwen3-vl-{size}b-instruct", "--host", "127.0.0.1", "--port", str(port),
                "--ctx-size", "4096", "--n-gpu-layers", "99" if platform.system() == "Darwin" else "0",
                "--parallel", "1", "--jinja", "--no-webui", "--no-webui-mcp-proxy"]
         if vision: cmd.extend(["--mmproj", str(models / f"mmproj-Qwen3VL-{size}B-Instruct-F16.gguf")])
-        start(f"model-{size}", cmd)
+        services.start(f"model-{size}", cmd)
     try:
         llama(4, 18795)
         if profile == "mac-calculator":
             llama(8, 18794, True)
             env["GENTS_PORTABLE_VISION"] = "1"
-        start("engine", [sys.executable, str(LAB / "engine.py")])
+        services.start("engine", [sys.executable, str(LAB / "engine.py")])
         for port in ports:
-            if port != 18792: ready(port)
+            if port != 18792: services.ready(port)
         webui_env = {"DATA_DIR": str(RUNTIME / "openwebui-data"), "WEBUI_AUTH": "False",
             "OFFLINE_MODE": "True", "ENABLE_PERSISTENT_CONFIG": "False", "ENABLE_OLLAMA_API": "False",
             "ENABLE_OPENAI_API": "True", "OPENAI_API_BASE_URL": "http://127.0.0.1:18790/v1",
@@ -232,28 +316,25 @@ def offline(args):
             "WHISPER_MODEL_AUTO_UPDATE": "False", "USE_SLIM_DOCKER": "True",
             "AUDIO_STT_ENGINE": "openai", "AUDIO_STT_OPENAI_API_BASE_URL": "http://127.0.0.1:18796/v1",
             "AUDIO_STT_MODEL": "whisper-1", "AUDIO_TTS_ENGINE": ""}
-        start("openwebui", [settings["openwebui"], "serve", "--host", "127.0.0.1", "--port", "18792"], webui_env)
-        ready(18792)
+        services.start("openwebui", [settings["openwebui"], "serve", "--host", "127.0.0.1", "--port", "18792"], webui_env)
+        services.ready(18792)
         print("READY http://127.0.0.1:18790/ (localhost only)", flush=True)
         if args.mac_sandbox_test:
             request = Request("http://127.0.0.1:18790/v1/chat/completions",
                 data=json.dumps({"model":"gents-local","messages":[{"role":"user",
                     "content":"simple: Reply exactly GENTS_PORTABLE_OK"}],"stream":False}).encode(),
                 headers={"Content-Type":"application/json"})
-            with HTTP.open(request, timeout=150) as response:
+            with LOCAL_HTTP.open(request, timeout=150) as response:
                 result = json.load(response)["choices"][0]["message"]["content"]
             if result.strip() != "GENTS_PORTABLE_OK": raise RuntimeError("Synthetic smoke not exact")
             print("Verified synthetic local answer and real Open WebUI health.")
         else:
-            while all(c.poll() is None for c in children):
+            while True:
+                services.ensure_alive()
                 if not prefix: guard(args)  # detect adapters turned back on
                 time.sleep(2)
     finally:
-        for child in reversed(children):
-            if child.poll() is None: child.terminate()
-        for child in children:
-            try: child.wait(timeout=10)
-            except subprocess.TimeoutExpired: child.kill(); child.wait()
+        services.stop()
         print("Stopped child services. Private logs:", session)
 
 
